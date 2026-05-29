@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>雲端同步行事曆系統</title>
+    <style>
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; margin: 20px; background-color: #f9f9f9; color: #333; }
+        h1, h2 { color: #4a4a4a; }
+        .container { display: flex; gap: 20px; flex-wrap: wrap; }
+        .panel { flex: 1; min-width: 300px; background: white; padding: 20px; border-radius: 8px; box-shadow: 0 2px 5px rgba(0,0,0,0.1); }
+        .form-group { margin-bottom: 15px; }
+        label { display: block; margin-bottom: 5px; font-weight: bold; }
+        input[type="text"], input[type="datetime-local"], select, textarea { width: 100%; padding: 8px; border: 1px solid #ddd; border-radius: 4px; box-sizing: border-box; }
+        button { background-color: #4CAF50; color: white; padding: 10px 15px; border: none; border-radius: 4px; cursor: pointer; font-size: 14px; margin-right: 5px; }
+        button:hover { background-color: #45a049; }
+        button.btn-blue { background-color: #008CBA; }
+        button.btn-blue:hover { background-color: #007bb5; }
+        button.btn-orange { background-color: #f0ad4e; }
+        button.btn-orange:hover { background-color: #ec971f; }
+        .event-list { margin-top: 20px; }
+        .event-item { padding: 10px; border-bottom: 1px solid #eee; margin-bottom: 5px; background: #fafafa; border-left: 5px solid #4CAF50; }
+        .status { padding: 10px; margin-bottom: 15px; background-color: #e7f3fe; border-left: 6px solid #2196F3; display: none; }
+    </style>
+</head>
+<body>
+
+    <h1>雲端同步行事曆系統</h1>
+    <div id="statusMessage" class="status"></div>
+
+    <div class="form-group" style="background: #eee; padding: 15px; border-radius: 8px;">
+        <button class="btn-blue" onclick="loadFromCloud()">從 Google Sheets 同步讀取最新資料</button>
+        <button class="btn-orange" onclick="saveToCloud()">將目前資料儲存至 Google Sheets</button>
+    </div>
+
+    <div class="container">
+        <div class="panel">
+            <h2>檔案匯入 / 匯出 (iCalendar)</h2>
+            <div class="form-group">
+                <label>匯入 .ics 檔案：</label>
+                <input type="file" id="icsFileInput" accept=".ics">
+                <button style="margin-top: 10px;" onclick="importICS()">解析並匯入</button>
+            </div>
+            <div class="form-group">
+                <label>匯出行事曆：</label>
+                <button class="btn-blue" onclick="exportICS()">導出為 calendar-events.ics</button>
+            </div>
+
+            <hr>
+
+            <h2>新增自訂分類事項</h2>
+            <div class="form-group">
+                <input type="text" id="newCategoryInput" placeholder="輸入新分類名稱，例如：工作、課業">
+                <button style="margin-top: 10px;" onclick="addCategory()">新增分類</button>
+            </div>
+
+            <hr>
+
+            <h2>新增行事曆行程</h2>
+            <div class="form-group">
+                <label>活動主題 (Summary):</label>
+                <input type="text" id="evtSummary" required>
+            </div>
+            <div class="form-group">
+                <label>分類 (Category):</label>
+                <select id="evtCategory"></select>
+            </div>
+            <div class="form-group">
+                <label>開始時間 (Start Time):</label>
+                <input type="datetime-local" id="evtStart" required>
+            </div>
+            <div class="form-group">
+                <label>結束時間 (End Time):</label>
+                <input type="datetime-local" id="evtEnd" required>
+            </div>
+            <div class="form-group">
+                <label>地點 (Location):</label>
+                <input type="text" id="evtLocation">
+            </div>
+            <div class="form-group">
+                <label>描述 (Description):</label>
+                <textarea id="evtDescription" rows="3"></textarea>
+            </div>
+            <button onclick="addEvent()">新增行程</button>
+        </div>
+
+        <div class="panel">
+            <h2>目前行程清單</h2>
+            <div id="eventList" class="event-list">目前無行程資料。</div>
+        </div>
+    </div>
+
+    <script>
+        // ⚠️ 請在此處替換成你剛剛在 Google Apps Script 部署得到的「網頁應用程式 URL」
+        const GAS_API_URL = "YOUR_GAS_WEB_APP_URL_HERE"; 
+
+        let events = [];
+        let categories = ["預設", "重要", "個人"];
+
+        // 初始化網頁
+        window.onload = function() {
+            updateCategoryDropdown();
+            renderEvents();
+            // 如果已經填了 API 網址，就自動載入雲端資料
+            if(GAS_API_URL !== "YOUR_GAS_WEB_APP_URL_HERE") {
+                loadFromCloud();
+            }
+        };
+
+        function showStatus(msg, isError = false) {
+            const box = document.getElementById("statusMessage");
+            box.style.display = "block";
+            box.innerText = msg;
+            box.style.backgroundColor = isError ? "#fec7c7" : "#e7f3fe";
+            box.style.borderLeftColor = isError ? "#f44336" : "#2196F3";
+            setTimeout(() => { box.style.display = "none"; }, 5000);
+        }
+
+        // 更新下拉選單
+        function updateCategoryDropdown() {
+            const select = document.getElementById("evtCategory");
+            select.innerHTML = "";
+            categories.forEach(cat => {
+                let opt = document.createElement("option");
+                opt.value = cat;
+                opt.innerText = cat;
+                select.appendChild(opt);
+            });
+        }
+
+        // 新增分類
+        function addCategory() {
+            const input = document.getElementById("newCategoryInput");
+            const val = input.value.trim();
+            if(!val) return alert("請輸入分類名稱");
+            if(categories.includes(val)) return alert("分類已存在");
+            
+            categories.push(val);
+            input.value = "";
+            updateCategoryDropdown();
+            showStatus("分類新增成功！若要保留至雲端請記得點擊儲存。");
+        }
+
+        // 新增行程
+        function addEvent() {
+            const summary = document.getElementById("evtSummary").value.trim();
+            const start = document.getElementById("evtStart").value;
+            const end = document.getElementById("evtEnd").value;
+            const location = document.getElementById("evtLocation").value.trim();
+            const description = document.getElementById("evtDescription").value.trim();
+            const category = document.getElementById("evtCategory").value;
+
+            if(!summary || !start || !end) return alert("請填寫活動主題、開始時間與結束時間");
+
+            const newEvt = {
+                id: 'evt_' + Date.now(),
+                summary: summary,
+                start: start,
+                end: end,
+                location: location,
+                description: description,
+                category: category
+            };
+
+            events.push(newEvt);
+            renderEvents();
+            
+            // 清空表單
+            document.getElementById("evtSummary").value = "";
+            document.getElementById("evtStart").value = "";
+            document.getElementById("evtEnd").value = "";
+            document.getElementById("evtLocation").value = "";
+            document.getElementById("evtDescription").value = "";
+        }
+
+        // 渲染行程清單至畫面上
+        function renderEvents() {
+            const container = document.getElementById("eventList");
+            if(events.length === 0) {
+                container.innerHTML = "目前無行程資料。";
+                return;
+            }
+            container.innerHTML = "";
+            events.forEach(evt => {
+                let div = document.createElement("div");
+                div.className = "event-item";
+                div.innerHTML = `
+                    <strong>【${evt.category}】${evt.summary}</strong><br>
+                    📅 時間：${evt.start.replace('T', ' ')} ~ ${evt.end.replace('T', ' ')}<br>
+                    📍 地點：${evt.location || "未提供"}<br>
+                    📝 描述：${evt.description || "無"}
+                `;
+                container.appendChild(div);
+            });
+        }
+
+        // ==================== ICS 格式處理 (匯入/匯出) ====================
+
+        // 輔助函式：將網頁 datetime-local 格式轉為 ICS 要求的 UTC/本地格式 (YYYYMMDDTHHMMSS)
+        function formatToIcsDate(dateStr) {
+            const d = new Date(dateStr);
+            if(isNaN(d.getTime())) return "";
+            const pad = (num) => String(num).padStart(2, '0');
+            return `${d.getFullYear()}${pad(d.getMonth()+1)}${pad(d.getDate())}T${pad(d.getHours())}${pad(d.getMinutes())}00`;
+        }
+
+        // 輔助函式：將 ICS 的時間字串 (如 20260529T024801) 轉回網頁 input 用的 YYYY-MM-DDTHH:MM
+        function parseIcsDate(icsStr) {
+            // 簡單處理符合 YYYYMMDDTHHMMSS 格式
+            if(!icsStr || icsStr.length < 15) return "";
+            const year = icsStr.substring(0, 4);
+            const month = icsStr.substring(4, 6);
+            const day = icsStr.substring(6, 8);
+            const hour = icsStr.substring(9, 11);
+            const min = icsStr.substring(11, 13);
+            return `${year}-${month}-${day}T${hour}:${min}`;
+        }
+
+        // 匯出 ICS 檔案
+        function exportICS() {
+            if(events.length === 0) return alert("沒有行程可以導出！");
+            
+            let icsContent = "BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//Cloud Calendar System//EN\n";
+            
+            events.forEach(evt => {
+                icsContent += "BEGIN:VEVENT\n";
+                icsContent += `UID:${evt.id}\n`;
+                icsContent += `DTSTART:${formatToIcsDate(evt.start)}\n`;
+                icsContent += `DTEND:${formatToIcsDate(evt.end)}\n`;
+                icsContent += `SUMMARY:${evt.summary}\n`;
+                if(evt.description) icsContent += `DESCRIPTION:${evt.description}\n`;
+                if(evt.location) icsContent += `LOCATION:${evt.location}\n`;
+                if(evt.category) icsContent += `CATEGORIES:${evt.category}\n`;
+                icsContent += "END:VEVENT\n";
+            });
+            
+            icsContent += "END:VCALENDAR";
+
+            // 觸發下載
+            const blob = new Blob([icsContent], { type: 'text/calendar;charset=utf-8;' });
+            const link = document.createElement("a");
+            link.href = URL.createObjectURL(blob);
+            link.download = "calendar-events-2026-05-29.ics";
+            link.style.display = 'none';
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+        }
+
+        // 匯入並解析 ICS 檔案
+        function importICS() {
+            const fileInput = document.getElementById("icsFileInput");
+            if (!fileInput.files[0]) return alert("請先選擇要上傳的 .ics 檔案");
+
+            const file = fileInput.files[0];
+            const reader = new FileReader();
+
+            reader.onload = function(e) {
+                const text = e.target.result;
+                const lines = text.split(/\r?\n/);
+                
+                let currentEvent = null;
+                let importedCount = 0;
+
+                lines.forEach(line => {
+                    line = line.trim();
+                    if (line === "BEGIN:VEVENT") {
+                        currentEvent = {};
+                    } else if (line === "END:VEVENT" && currentEvent) {
+                        // 檢查基本必填項
+                        if(currentEvent.summary && currentEvent.start) {
+                            if(!currentEvent.id) currentEvent.id = 'evt_' + Date.now() + '_' + importedCount;
+                            if(!currentEvent.end) currentEvent.end = currentEvent.start; // 若無結束時間則等同開始時間
+                            if(!currentEvent.category) currentEvent.category = "預設";
+                            
+                            events.push(currentEvent);
+                            importedCount++;
+                        }
+                        currentEvent = null;
+                    } else if (currentEvent && line.includes(":")) {
+                        const parts = line.split(":");
+                        const key = parts[0].split(";")[0]; // 忽略參數如 ;TZID
+                        const value = parts.slice(1).join(":"); // 防止內容中也有冒號
+
+                        if (key === "UID") currentEvent.id = value;
+                        else if (key === "SUMMARY") currentEvent.summary = value;
+                        else if (key === "DESCRIPTION") currentEvent.description = value;
+                        else if (key === "LOCATION") currentEvent.location = value;
+                        else if (key === "CATEGORIES") {
+                            currentEvent.category = value;
+                            if(!categories.includes(value)) {
+                                categories.push(value); // 動態增加新分類
+                            }
+                        }
+                        else if (key === "DTSTART") currentEvent.start = parseIcsDate(value);
+                        else if (key === "DTEND") currentEvent.end = parseIcsDate(value);
+                    }
+                });
+
+                updateCategoryDropdown();
+                renderEvents();
+                showStatus(`成功從 ics 檔案中匯入了 ${importedCount} 筆行程！`);
+            };
+
+            reader.readAsText(file);
+        }
+
+        // ==================== 雲端 Sheets API 互動 ====================
+
+        // 從 Sheets 讀取資料
+        function loadFromCloud() {
+            if(GAS_API_URL.includes("YOUR_GAS_WEB_APP")) {
+                return alert("請先在程式碼中填入正確的 GAS 網頁應用程式 URL");
+            }
+            showStatus("正在從雲端載入資料...");
+            
+            fetch(GAS_API_URL)
+            .then(res => res.json())
+            .then(resData => {
+                if(resData.events) events = resData.events;
+                if(resData.categories && resData.categories.length > 0) categories = resData.categories;
+                
+                updateCategoryDropdown();
+                renderEvents();
+                showStatus("雲端資料同步讀取成功！");
+            })
+            .catch(err => {
+                console.error(err);
+                showStatus("載入失敗，請確認 GAS 權限設定是否為『所有人』並允許 CORS 存取。", true);
+            });
+        }
+
+        // 儲存資料到 Sheets
+        function saveToCloud() {
+            if(GAS_API_URL.includes("YOUR_GAS_WEB_APP")) {
+                return alert("請先在程式碼中填入正確的 GAS 網頁應用程式 URL");
+            }
+            showStatus("正在同步資料至雲端試算表...");
+
+            // 先儲存行程
+            fetch(GAS_API_URL, {
+                method: "POST",
+                mode: "no-cors", // 避免網頁跨網域阻擋
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ action: "saveEvents", data: events })
+            })
+            .then(() => {
+                // 再儲存分類
+                return fetch(GAS_API_URL, {
+                    method: "POST",
+                    mode: "no-cors",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ action: "saveCategories", data: categories })
+                });
+            })
+            .then(() => {
+                showStatus("行程與分類已成功發送更新要求至 Google Sheets！");
+            })
+            .catch(err => {
+                console.error(err);
+                showStatus("儲存時發生錯誤。", true);
+            });
+        }
+    </script>
+</body>
+</html>
